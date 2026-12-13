@@ -57,11 +57,23 @@ function renderSpecialSettings(cue,card){
 mediaPoll=setInterval(async()=>{const before=JSON.stringify(mediaAssets);await readMedia();if(state&&JSON.stringify(mediaAssets)!==before&&(sponsorOpen.size||state.rundown.some(c=>c.kind==='image'||c.kind==='video'))&&!dragCue&&!document.activeElement?.matches('input,select,[contenteditable=true]'))render();},2000);
 
 
+// Decode a small still once per asset, never a new video decoder on every take.
+const videoThumbnails=new Map();
+function videoThumbnail(url){
+ if(videoThumbnails.has(url))return videoThumbnails.get(url);
+ const promise=new Promise(resolve=>{
+  const video=document.createElement('video');video.muted=true;video.playsInline=true;video.preload='auto';
+  let timer;const done=value=>{clearTimeout(timer);video.onloadeddata=video.onerror=null;video.pause();video.removeAttribute('src');video.load();resolve(value);};
+  video.onloadeddata=()=>{try{const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;canvas.getContext('2d').drawImage(video,0,0,320,180);done(canvas.toDataURL('image/jpeg',.8));}catch{done(null);}};
+  video.onerror=()=>done(null);timer=setTimeout(()=>done(null),8000);video.src=url;
+ });
+ videoThumbnails.set(url,promise);if(videoThumbnails.size>32)videoThumbnails.delete(videoThumbnails.keys().next().value);return promise;
+}
 function renderVbCue(cue,card){
  card.classList.add('cue-simple-media','cue-image','cue-video');card.querySelector('.cue-top').append(el('span','VB / STK','cue-route'));
  const asset=mediaAssets[cue.assetId],frame=el('button',undefined,'cue-image-frame');frame.type='button';
  frame.setAttribute('aria-label',mode==='edit'?`Choose video for ${cue.name}`:`Trigger ${cue.name}`);
- if(asset?.kind==='video'&&asset.status==='ready'){const video=el('video');video.src=asset.url;video.muted=true;video.playsInline=true;video.preload='metadata';video.onloadedmetadata=()=>{try{video.currentTime=0.05;}catch{}};frame.append(video);}
+ if(asset?.kind==='video'&&asset.status==='ready'){videoThumbnail(asset.url).then(src=>{if(src&&frame.isConnected){const image=el('img');image.src=src;image.alt='';frame.prepend(image);}});}
  const label=el('span',asset?.status==='ready'?(mode==='edit'?'Replace video':''):asset?.status&&asset.status!=='ready'?asset.status==='error'?'Video failed · choose another':'Preparing video…':'Drop video or click to browse','cue-image-label');
  if(label.textContent)frame.append(label);card.append(frame);
  if(mode!=='edit'){frame.onclick=e=>{e.stopPropagation();send({action:'trigger',id:cue.id});};return;}

@@ -1,6 +1,6 @@
 // One live HTTP connection for every controller, preview and tab in this browser.
 const ports=new Set();
-const slim=self.name.endsWith('-slim');
+const slim=self.name.includes('-slim'),mediaOnly=self.name.endsWith('-media');
 let source,last,recoveryTimer,lastEventAt=0,eventSequence=0,recovering=false;
 function publish(message){for(const port of ports){try{port.postMessage(message);}catch{ports.delete(port);}}}
 function received(data){lastEventAt=Date.now();eventSequence++;last=data;publish({type:'message',data});}
@@ -19,6 +19,6 @@ onconnect=event=>{
  port.onmessage=e=>{if(e.data==='close'){ports.delete(port);port.close();if(!ports.size){source?.close();source=null;last=null;clearInterval(recoveryTimer);recoveryTimer=null;}}};
  port.start();
  if(last)port.postMessage({type:'message',data:last});
- if(!source){source=new EventSource('/api/events'+(slim?'?slim=1':''));source.onmessage=e=>received(e.data);source.addEventListener('audio-meter',e=>publish({type:'meter',data:e.data}));source.onerror=()=>publish({type:'error'});}
+ if(!source){source=new EventSource('/api/events'+(slim?'?slim=1'+(mediaOnly?'&media=1':''):''));source.onmessage=e=>received(e.data);source.addEventListener('audio-meter',e=>publish({type:'meter',data:e.data}));source.onerror=()=>publish({type:'error'});}
  if(!slim&&!recoveryTimer)recoveryTimer=setInterval(recoverState,5000);
 };

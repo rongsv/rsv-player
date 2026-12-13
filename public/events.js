@@ -7,11 +7,11 @@ async function playerCommand(input){
 }
 // SharedWorker prevents persistent SSE connections from starving command/media requests.
 class PlayerEvents {
- constructor(){
+ constructor({mediaOnly=false}={}){
   const slim=window.HTML_PLAYER_SLIM===true,bridge=!slim&&nativeControlBridge();
   if(bridge){this.unsubscribe=bridge.subscribe(data=>this.onmessage?.({data}));this.unsubscribeMeter=bridge.onMeter(data=>this.onmeter?.({data}));addEventListener('pagehide',()=>this.close(),{once:true});return;}
-  if(typeof SharedWorker==='undefined'){this.source=new EventSource('/api/events'+(slim?'?slim=1':''));this.source.onmessage=e=>this.onmessage?.(e);this.source.addEventListener('audio-meter',e=>this.onmeter?.(e));this.source.onerror=e=>this.onerror?.(e);return;}
-  this.worker=new SharedWorker('/events-worker.js?v=4','html-player-state-v4'+(slim?'-slim':''));
+  if(typeof SharedWorker==='undefined'){this.source=new EventSource('/api/events'+(slim?'?slim=1'+(mediaOnly?'&media=1':''):''));this.source.onmessage=e=>this.onmessage?.(e);this.source.addEventListener('audio-meter',e=>this.onmeter?.(e));this.source.onerror=e=>this.onerror?.(e);return;}
+  this.worker=new SharedWorker('/events-worker.js?v=5','html-player-state-v5'+(slim?'-slim':'')+(mediaOnly?'-media':''));
   this.worker.port.onmessage=e=>{if(e.data.type==='message')this.onmessage?.({data:e.data.data});else if(e.data.type==='meter')this.onmeter?.({data:e.data.data});else this.onerror?.(e);};
   this.worker.port.start();
   addEventListener('pagehide',()=>this.close(),{once:true});

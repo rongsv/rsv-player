@@ -11,3 +11,16 @@ test('final logo automatically releases the lock and EMPTY only clears VB',()=>{
 test('explicit lock override permits STK and a new sponsor take locks again',()=>{const s=fixture(),wall=byName(s,'Wall');command(s,{action:'play',id:wall.id});command(s,{action:'sponsor-lock',locked:false});command(s,{action:'play',id:byName(s,'STK').id});assert.equal(s.mediaSession.kind,'image');command(s,{action:'play',id:wall.id});assert.equal(s.sponsorLock.locked,true);});
 
 test('locked STK and EMPTY takes silently preserve sponsor playback and auto-follow across groups',()=>{const s=fixture(),wall=byName(s,'Wall'),image=byName(s,'STK'),empty=byName(s,'Clear VB');command(s,{action:'group-add',name:'Next song',beforeId:empty.id});command(s,{action:'play',id:wall.id});const session=structuredClone(s.mediaSession),lock=structuredClone(s.sponsorLock);command(s,{action:'timing',mode:'manual',durationMs:5000,autoFollow:true});command(s,{action:'select',id:image.id});command(s,{action:'trigger-selected'});assert.equal(s.selectedId,empty.id);assert.deepEqual(s.mediaSession,session);assert.deepEqual(s.sponsorLock,lock);command(s,{action:'take-selected'});assert.equal(s.selectedId,empty.id);assert.deepEqual(s.mediaSession,session);assert.deepEqual(s.layers,{});command(s,{action:'timing',mode:'manual',durationMs:5000,autoFollow:false});command(s,{action:'trigger',id:image.id});assert.equal(s.selectedId,image.id);assert.deepEqual(s.mediaSession,session);});
+
+test('standalone video commands cannot cue, replace or unlock active sponsor output',()=>{
+ for(const action of ['play','trigger','take-selected','trigger-selected']){
+  const s=fixture(),wall=byName(s,'Wall');command(s,{action:'special-add',kind:'video',name:'Concert film',assetId:'film'});const video=byName(s,'Concert film');command(s,{action:'play',id:wall.id});
+  const session=structuredClone(s.mediaSession),lock=structuredClone(s.sponsorLock);command(s,{action:'select',id:video.id});command(s,{action,id:video.id});
+  assert.deepEqual(s.mediaSession,session,action);assert.deepEqual(s.sponsorLock,lock,action);assert.equal(s.selectedId,video.id);
+ }
+});
+test('locked videos auto-follow across groups and can be cued after explicit unlock',()=>{
+ const s=fixture(),wall=byName(s,'Wall');command(s,{action:'special-add',kind:'video',name:'Film',assetId:'film'});const video=byName(s,'Film');command(s,{action:'group-add',name:'Following group'});command(s,{action:'special-add',kind:'image',name:'Following STK'});const next=byName(s,'Following STK');
+ command(s,{action:'play',id:wall.id});const session=structuredClone(s.mediaSession);command(s,{action:'timing',mode:'manual',durationMs:5000,autoFollow:true});command(s,{action:'trigger',id:video.id});assert.equal(s.selectedId,next.id);assert.deepEqual(s.mediaSession,session);assert.equal(s.sponsorLock.locked,true);
+ command(s,{action:'sponsor-lock',locked:false});command(s,{action:'trigger',id:video.id});assert.equal(s.mediaSession.kind,'video');assert.equal(s.mediaSession.cued,true);assert.equal(s.mediaSession.pending,true);assert.equal(s.sponsorLock,null);
+});

@@ -60,8 +60,9 @@ function preloadSelected(cue){
 }
 
 let receivedOutputState=false;
-new PlayerEvents().onmessage=e=>{
+new PlayerEvents({mediaOnly:view==='media'}).onmessage=e=>{
  const state=JSON.parse(e.data),join=!receivedOutputState;receivedOutputState=true;sponsorPlayer.render(view==='graphics'?null:state.mediaSession,{join}).catch(console.error);
+ if(view==='media')return;
  const active=new Map(Object.entries(state.layers).filter(([,cue])=>view!=='media'&&cue.channel===channel));
  for(const [key,item] of frames)if(!active.has(key)||active.get(key).instance!==item.cue.instance){cancelItem(item);if(item.played){pendingStops.set(item.frame.contentWindow,item);removeStopped(item,600);invoke(item.frame,'stop');}else item.frame.remove();frames.delete(key);}
  for(const [key,sourceCue] of active){

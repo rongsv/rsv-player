@@ -26,14 +26,17 @@ function createServer({ storage, hardware, mediaRoot, actions, settingsFile,publ
     }
     state = restore(saved);
   }
-  const unsubscribeMeter=hardware?.onMeter?.(meter=>{const packet=`event: audio-meter\ndata: ${JSON.stringify(meter)}\n\n`;for(const client of clients)client.write(packet);});
+  const unsubscribeMeter=hardware?.onMeter?.(meter=>{const packet=`event: audio-meter\ndata: ${JSON.stringify(meter)}\n\n`;for(const client of clients)if(!client.mediaOnly)client.write(packet);});
   const broadcast = () => {
     const full = JSON.stringify(state);
     server.emit('playout-state',full);
-    const slim = [...clients].some(client => client.slim) ? JSON.stringify(slimState()) : null;
+    const slim = [...clients].some(client => client.slim&&!client.mediaOnly) ? JSON.stringify(slimState()) : null;
+    const media = [...clients].some(client => client.mediaOnly) ? JSON.stringify({mediaSession:state.mediaSession||null}) : null;
     for (const client of clients) {
       if ((client.writableLength || 0) > 4 * 1024 * 1024) { clients.delete(client); client.destroy(); continue; }
-      client.write(`data: ${client.slim ? slim : full}\n\n`);
+      const data=client.mediaOnly?media:client.slim?slim:full;
+      if(client.mediaOnly&&client.lastOutput===data)continue;
+      client.lastOutput=data;client.write(`data: ${data}\n\n`);
     }
   };
   // Output windows only need layers/media/timing; controllers still get the full state.
@@ -51,7 +54,7 @@ function createServer({ storage, hardware, mediaRoot, actions, settingsFile,publ
       } : null,
     };
   };
-  const outputState = client => JSON.stringify(client.slim ? slimState() : state);
+  const outputState = client => JSON.stringify(client.mediaOnly?{mediaSession:state.mediaSession||null}:client.slim ? slimState() : state);
   let persistTimer = null, persistBusy = false, persistAgain = false, closing = false;
   function persistNow() {
     if (!storage) return;
@@ -455,7 +458,7 @@ function createServer({ storage, hardware, mediaRoot, actions, settingsFile,publ
     }
     if (url.pathname === '/api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-      clients.add(res); res.slim = url.searchParams.get('slim') === '1'; res.write(`data: ${outputState(res)}\n\n`);if(hardware?.lastMeter)res.write(`event: audio-meter\ndata: ${JSON.stringify(hardware.lastMeter)}\n\n`);
+      clients.add(res); res.slim = url.searchParams.get('slim') === '1';res.mediaOnly=res.slim&&url.searchParams.get('media')==='1';res.lastOutput=outputState(res);res.write(`data: ${res.lastOutput}\n\n`);if(!res.mediaOnly&&hardware?.lastMeter)res.write(`event: audio-meter\ndata: ${JSON.stringify(hardware.lastMeter)}\n\n`);
       req.on('close', () => clients.delete(res)); return;
     }
     const controls = { next: 'select-next', previous: 'select-previous', trigger: 'trigger-selected', take: 'take-selected', stop: 'stop-selected', clear: 'clear' };

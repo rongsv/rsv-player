@@ -232,6 +232,11 @@ function coreCommand(state,input) {
      state.revision++;return sync(state);
     }
    }
+   // Locked sponsor output ignores concert media takes, while the rundown keeps moving.
+   if(sponsorLocked(state)&&['image','empty','video'].includes(cue.kind)){
+    if(state.timing.autoFollow){const index=state.rundown.findIndex(c=>c.id===id),next=state.rundown.slice(index+1).find(c=>c.kind!=='group'&&!c.floated);if(next){state.selectedId=next.id;if(next.kind==='lyrics')next.slideIndex=0;}}
+    state.revision++;return sync(state);
+   }
    if(cue.kind==='video'){
     const current=state.mediaSession?.cueId===id&&state.mediaSession.mode==='video'?state.mediaSession:null;
     if(current&&current.fading){state.revision++;return sync(state);}
@@ -247,11 +252,6 @@ function coreCommand(state,input) {
     state.sponsorLock=null;state.revision++;return sync(state);
    }
    if(mediaKinds.includes(cue.kind)){
-    // Locked sponsor output ignores STK / EMPTY takes, while the rundown keeps moving.
-    if(sponsorLocked(state)&&['image','empty'].includes(cue.kind)){
-     if(state.timing.autoFollow){const index=state.rundown.findIndex(c=>c.id===id),next=state.rundown.slice(index+1).find(c=>c.kind!=='group'&&!c.floated);if(next){state.selectedId=next.id;if(next.kind==='lyrics')next.slideIndex=0;}}
-     state.revision++;return sync(state);
-    }
     state.mediaSession={id:randomUUID(),pending:true,cueId:id,projectId:project.id,kind:cue.kind,mode:cue.sponsorMode,longFade:cue.longFade,assetId:cue.assetId,previous:state.mediaSession};
     state.sponsorLock=cue.kind==='sponsor'?{locked:!cue.sponsorFinal,cueId:cue.id}:null;
     state.revision++;return sync(state);
