@@ -1,5 +1,9 @@
 const expandedSongs=new Set(),lyricLayoutTimers=new Map();
 let lastSongSelection;
+function takeSongParent(cue){
+ expandedSongs.add(cue.id);
+ return send(mode==='run'?{action:'lyric-slide',id:cue.id,index:0,play:true}:{action:'select',id:cue.id});
+}
 function renderSong(cue,card,active){
  card.classList.add('cue-song');
  if(state.selectedId===cue.id&&lastSongSelection!==cue.id)expandedSongs.add(cue.id);

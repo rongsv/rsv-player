@@ -70,8 +70,8 @@ function render(){
    editable(content,()=>{let v=content.textContent;try{if(typeof value==='number')v=Number(v);else if(typeof value==='object')v=JSON.parse(v);send({action:'update',id:cue.id,data:{[key]:v},updateLive:mode!=='edit'});}catch(e){$('message').textContent=e.message;}});
    field.append(label,content);fields.append(field);
   }card.append(fields);if(cue.kind==='lyrics')renderSong(cue,card,active);if(mediaKinds.includes(cue.kind))renderSpecial(cue,card);
-  card.onclick=e=>{if(e.target.closest('button'))return;if(mode==='run'&&cue.floated&&!active)return;if(cue.kind==='lyrics'){expandedSongs.add(cue.id);send({action:'select',id:cue.id});}else if(mode==='run')send({action:'trigger',id:cue.id});else if(e.target.contentEditable!=='true')send({action:'select',id:cue.id});};
-  card.onkeydown=e=>{if(mode==='run'&&(!cue.floated||active)&&e.target===card&&(e.key==='Enter'||e.key===' ')){e.preventDefault();e.stopPropagation();if(!e.repeat){if(cue.kind==='lyrics')expandedSongs.add(cue.id);send({action:cue.kind==='lyrics'?'select':'trigger',id:cue.id});}}};
+  card.onclick=e=>{if(e.target.closest('button'))return;if(mode==='run'&&cue.floated&&!active)return;if(cue.kind==='lyrics'){takeSongParent(cue);}else if(mode==='run')send({action:'trigger',id:cue.id});else if(e.target.contentEditable!=='true')send({action:'select',id:cue.id});};
+  card.onkeydown=e=>{if(mode==='run'&&(!cue.floated||active)&&e.target===card&&(e.key==='Enter'||e.key===' ')){e.preventDefault();e.stopPropagation();if(!e.repeat){if(cue.kind==='lyrics')takeSongParent(cue);else send({action:'trigger',id:cue.id});}}};
   const shell=el('div',undefined,'cue-shell'),rail=el('div',undefined,'cue-rail');
   const remove=el('button',undefined,'cue-delete'+(deleteConfirmation===cue.id?' confirm':''));
   remove.dataset.cueName=cue.name;
