@@ -8,25 +8,40 @@ class SponsorPlayer{
   this.heading=new Image();this.heading.className='sponsor-heading';this.root.append(this.heading);
   this.preload=this.video(false);this.preload.className='sponsor-preload';this.preload.style.display='none';this.root.append(this.preload);this.index=0;this.music=new Audio();this.music.muted=true;this.music.preload='auto';this.musicStandby=new Audio();this.musicStandby.muted=true;this.musicStandby.preload='auto';this.musicNodes=[this.music,this.musicStandby];this.musicIndex=0;this.token=0;this.tracksStarted=0;
   this.audioMode=window.nativeAudio?.mode||'muted';this.status=document.createElement('div');this.status.className='media-error';this.root.append(this.status);
+  // Warm the audio graph before a take; monitoring discovery must not delay picture.
+  this.audio().catch(error=>{this.status.textContent='Audio: '+error.message;});
  }
  video(background){const v=document.createElement('video');v.playsInline=true;v.preload='auto';v.muted=true;v.loop=background;return v;}
  async audio(){
-  if(this.context||this.silent||this.audioMode==='muted')return;this.context=new AudioContext({sampleRate:48000});this.master=this.context.createGain();this.master.gain.value=this.audioMode==='muted'?0:1;
-  this.monitorGain=this.context.createGain();this.monitorGain.gain.value=0;this.master.connect(this.monitorGain);this.monitorGain.connect(this.context.destination);this.gains=new Map();
-  for(const node of [...this.musicNodes,...this.slots.map(s=>s.video),this.vb]){const source=this.context.createMediaElementSource(node),gain=this.context.createGain();source.connect(gain);gain.connect(this.master);this.gains.set(node,gain);node.muted=false;}
-  if(this.audioMode==='native'){
+  if(this.silent||this.audioMode==='muted')return;
+  if(!this.audioReady){
+   this.audioReady=this.initializeAudio().catch(error=>{this.audioReady=null;throw error;});
+  }
+  await this.audioReady;
+  if(this.context.state==='suspended')await this.context.resume();
+ }
+ async initializeAudio(){
+  if(!this.context){
+   this.context=new AudioContext({sampleRate:48000});this.master=this.context.createGain();this.master.gain.value=1;
+   this.monitorGain=this.context.createGain();this.monitorGain.gain.value=0;this.master.connect(this.monitorGain);this.monitorGain.connect(this.context.destination);this.gains=new Map();
+   for(const node of [...this.musicNodes,...this.slots.map(s=>s.video),this.vb]){const source=this.context.createMediaElementSource(node),gain=this.context.createGain();source.connect(gain);gain.connect(this.master);this.gains.set(node,gain);node.muted=false;}
+  }
+  if(this.audioMode==='native'&&!this.capture){
    await this.context.audioWorklet.addModule('/media-player/audio-capture.js');
    const processor=new AudioWorkletNode(this.context,'playout-capture',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2]}),silence=this.context.createGain();silence.gain.value=0;
    this.capture=processor;this.master.connect(processor);processor.connect(silence);silence.connect(this.context.destination);
-   processor.port.onmessage=e=>window.nativeAudio.write(e.data);
+   processor.port.onmessage=e=>{window.nativeAudio.write(e.data.pcm||e.data);if(e.data.peak)window.nativeAudio.meter?.(e.data.peak);};
   }
-  if(window.nativeAudio?.meter){
+  if(this.audioMode!=='native'&&window.nativeAudio?.meter&&!this.meter){
    await this.context.audioWorklet.addModule('/media-player/audio-meter.js');
    this.meter=new AudioWorkletNode(this.context,'playout-meter',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2]});
    this.master.connect(this.meter);this.meter.connect(this.context.destination);this.meter.port.onmessage=e=>window.nativeAudio.meter(e.data.peak);
   }
-  await this.configureMonitoring();
-  window.nativeAudio?.onMonitorVolume?.(volume=>this.setMonitoringVolume(volume));
+  if(!this.monitoringStarted){
+   this.monitoringStarted=true;
+   this.configureMonitoring();
+   window.nativeAudio?.onMonitorVolume?.(volume=>this.setMonitoringVolume(volume));
+  }
   await this.context.resume();
  }
  async configureMonitoring(){
@@ -234,7 +249,8 @@ class SponsorPlayer{
   this.visualFade?.cancel();this.visualFade=null;
   clearTimeout(this.musicTimer);clearTimeout(this.musicPause);clearTimeout(this.musicCrossfadePause);clearTimeout(this.bgPause);
   for(const slot of this.slots){clearTimeout(slot.cleanup);this.gain(slot.video,0);slot.video.pause();slot.video.removeAttribute('src');slot.video.load();delete slot.video.dataset.url;slot.image.removeAttribute('src');slot.box.style.transition='none';slot.box.style.opacity=0;slot.box.style.background='transparent';slot.opaque=false;slot.visualURL=null;}
-  this.bg.pause();this.bg.removeAttribute('src');this.bg.load();delete this.bg.dataset.url;
+  // Keep the decoded loop cached across clears, hidden and paused.
+  this.bg.pause();this.bg.style.opacity=0;
   this.heading.style.transition='none';this.heading.style.opacity=0;this.heading.removeAttribute('src');delete this.heading.dataset.url;
   this.preload.pause();this.preload.removeAttribute('src');this.preload.load();delete this.preload.dataset.url;
   this.musicGeneration=(this.musicGeneration||0)+1;for(const node of this.musicNodes){node.onended=null;node.ontimeupdate=null;this.gain(node,0);node.pause();node.removeAttribute('src');node.load();}

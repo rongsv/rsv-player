@@ -55,8 +55,16 @@ for(const [id,lane]of [['clearGFX','graphics'],['clearVB','sponsor']])document.g
  try{const response=await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'clear',lane,rundownId:lastState?.rundownId})});if(!response.ok)throw Error((await response.json()).error);}catch(error){document.getElementById('workspaceMessage').textContent=error.message;}
 };
 
-const settingsDialog=document.getElementById('sponsorSettings'),settingsFrame=document.getElementById('settingsFrame');
-function closeSettings(){settingsDialog.close();settingsFrame.src='about:blank';}
+const settingsDialog=document.getElementById('sponsorSettings');let settingsFrame=document.getElementById('settingsFrame');
+function closeSettings(){settingsDialog.close();}
+settingsDialog.addEventListener('close',()=>{if(!settingsDialog.open)settingsFrame.src='about:blank';});
+function openSettings(url,title){
+ // A new browsing context prevents a late close/navigation from the last editor
+ // replacing a newly opened editor with about:blank.
+ const next=document.createElement('iframe');next.id='settingsFrame';next.title='Sponsor configuration';next.src=url;
+ settingsFrame.replaceWith(next);settingsFrame=next;
+ document.getElementById('settingsTitle').textContent=title+' · Settings';if(!settingsDialog.open)settingsDialog.showModal();
+}
 document.getElementById('closeSettings').onclick=closeSettings;
 addEventListener('message',e=>{
  if(e.origin!==location.origin)return;
@@ -68,7 +76,7 @@ addEventListener('message',e=>{
   if(pane==='graphics'&&e.data?.type==='html-player-preview-control')controlPreview(e.data.method);
   if(pane==='graphics'&&e.data?.type==='html-player-cue-preview')previewCue(e.data.cue);
   if(pane==='graphics'&&e.data?.type==='html-player-preview-mode')previewCue(e.data.editing?e.data.cue:null);
-  if(e.data?.type==='html-player-open-settings'&&e.data.url.startsWith('sponsor-settings.html?')){document.getElementById('settingsTitle').textContent=e.data.title+' · Settings';settingsFrame.src=e.data.url;settingsDialog.showModal();}
+  if(e.data?.type==='html-player-open-settings'&&e.data.url.startsWith('sponsor-settings.html?')){openSettings(e.data.url,e.data.title);}
  }else if(e.source===selectedFrame.contentWindow&&e.data?.type==='html-player-edit-preview-ready'&&selectedCue&&!stkPreviewBlocked())selectedFrame.contentWindow.postMessage({type:'html-player-edit-preview',cue:selectedCue},location.origin);
  else if(e.source===settingsFrame.contentWindow&&e.data?.type==='html-player-close-settings')closeSettings();
 });
