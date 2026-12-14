@@ -47,15 +47,19 @@ async function checkForUpdates() {
   }
 }
 
+let updateRunning=false;
 function beginInstall() {
-  const script = path.resolve(__dirname,app.isPackaged?'../scripts/update-app.cjs':'../scripts/update.cjs');
-  const args=app.isPackaged?[script,'--app',path.resolve(process.execPath,'../../..'),'--data',playerUserData]:[script,'--release','--auto'];
-  spawn(process.execPath, args, {
-    cwd: path.resolve(__dirname,'..'), detached: true, stdio: 'ignore',
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-  }).unref();
-  // Give the HTTP response time to flush before the window disappears.
-  setTimeout(() => { quitting = true; app.quit(); }, 300);
+  if(updateRunning)throw Error('An update is already being prepared');
+  const script=path.resolve(__dirname,app.isPackaged?'../scripts/update-app.cjs':'../scripts/update.cjs');
+  const installed=app.isPackaged?require('../scripts/update-app.cjs').resolveInstallTarget(path.resolve(process.execPath,'../../..')):null;
+  const args=installed?[script,'--app',installed.target,'--data',playerUserData]:[script,'--release','--auto'];
+  updateRunning=true;
+  const child=spawn(installed?.runtime||process.execPath,args,{cwd:installed?playerUserData:path.resolve(__dirname,'..'),detached:true,stdio:installed?['ignore','ignore','ignore','ipc']:'ignore',env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}});
+  const quit=()=>{setTimeout(()=>{quitting=true;app.quit();},300);};
+  const failed=error=>{updateRunning=false;dialog.showErrorBox('Update could not start',error.message);};
+  if(installed)require('./update-handoff.cjs').waitForUpdater(child,{ready:quit,error:failed});
+  else{child.once('spawn',quit);child.once('error',failed);}
+  child.unref();
 }
 
 function restartApp() {

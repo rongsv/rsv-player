@@ -14,7 +14,11 @@ Blackmagic Desktop Video must still be installed separately for SDI hardware.
 The build is ad-hoc signed, not notarized; macOS may require approval on first open.
 
 Use **Help → Check for updates** or the update controls in Settings. Packaged updates
-verify the app ZIP checksum and signature, preserve the previous `.app`, replace only
+verify and stage the app before quitting. App Translocation paths are never replaced:
+a translocated launch resolves a unique matching installation in `~/Applications`
+or `/Applications`, or asks you to move/reopen the app there before updating.
+Read-only folders fail preflight while the app stays open. Updates preserve the
+previous `.app` and replace only
 the application, and relaunch. Projects, media and custom templates stay in
 `~/Library/Application Support/html-player/`, outside the signed application.
 A new GitHub release must be published for the update button to offer a new version.
