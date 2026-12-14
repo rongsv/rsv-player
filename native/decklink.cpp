@@ -1,6 +1,7 @@
 // Uses the versioned DeckLink interfaces in the SDK shipped with the NDI SDK.
 // A separate process isolates hardware scheduling from the controller/renderer.
 #include "DeckLinkAPI.h"
+#include "graphics-queue.hpp"
 #include <atomic>
 #include <algorithm>
 #include <chrono>
@@ -83,7 +84,10 @@ class Engine final : public IDeckLinkVideoOutputCallback {
   IDeckLinkMutableVideoFrame* sourceFrame=nullptr;
   IDeckLinkMutableVideoFrame* convertedFrame=nullptr;
   std::vector<uint8_t> prepared;
-  uint64_t received=0, displayedVersion=0, repeated=0;
+  uint64_t received=0, frameVersion=0, displayedVersion=0, repeated=0;
+  GraphicsQueue graphics;
+  bool bufferGraphics=false;
+  static uint64_t clockNs(){return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
   BMDTimeValue duration=0, sequence=0;
   BMDTimeScale scale=0;
   std::atomic<bool> running{false};
@@ -113,13 +117,14 @@ public:
     std::lock_guard<std::mutex> lock(mutex);
     if(!running)return S_OK;
     completed++;if(result==bmdOutputFrameDisplayedLate)late++;if(result==bmdOutputFrameDropped)dropped++;
+    if(bufferGraphics)graphics.select(latest,frameVersion,clockNs());else frameVersion=received;
     // Refill a pooled frame only when a newer picture exists: a static cue repeats
     // without copying 8 MB per output frame.
     auto filled=filledVersion.find(frame);
-    if(filled==filledVersion.end()||filled->second!=received){
-      std::memcpy(bytes,latest.data(),latest.size());filledVersion[frame]=received;
+    if(filled==filledVersion.end()||filled->second!=frameVersion){
+      std::memcpy(bytes,latest.data(),latest.size());filledVersion[frame]=frameVersion;
     }
-    if(displayedVersion==received)repeated++;else displayedVersion=received;
+    if(displayedVersion==frameVersion)repeated++;else displayedVersion=frameVersion;
     HRESULT hr=output->ScheduleVideoFrame(frame,sequence++*duration,duration,scale);
     if(hr!=S_OK){running=false;std::cout<<"{\"status\":\"error\",\"error\":\"Frame scheduling failed\"}"<<std::endl;}
     return hr;
@@ -129,12 +134,12 @@ public:
     const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if(now-lastLogMs<1000)return;
     lastLogMs=now;
-    uint64_t c,l,d,r,rep;bool ae;
-    {std::lock_guard<std::mutex> lock(mutex);c=completed;l=late;d=dropped;r=received;rep=repeated;ae=audioEnabled;}
-    std::cout<<"{\"status\":\"running\",\"completed\":"<<c<<",\"late\":"<<l<<",\"dropped\":"<<d<<",\"received\":"<<r<<",\"repeated\":"<<rep<<",\"audioFrames\":"<<audioFrames.load()<<",\"audioEnabled\":"<<(ae?"true":"false")<<"}"<<std::endl;
+    uint64_t c,l,d,r,rep,depth,peak,shed,lastNs,maxNs;bool ae;
+    {std::lock_guard<std::mutex> lock(mutex);c=completed;l=late;d=dropped;r=received;rep=repeated;ae=audioEnabled;depth=graphics.depth();peak=graphics.peak;shed=graphics.shed;lastNs=graphics.lastDelayNs;maxNs=graphics.maxDelayNs;}
+    std::cout<<"{\"status\":\"running\",\"completed\":"<<c<<",\"late\":"<<l<<",\"dropped\":"<<d<<",\"received\":"<<r<<",\"repeated\":"<<rep<<",\"graphicsFIFO\":"<<(bufferGraphics?"true":"false")<<",\"queueDepth\":"<<depth<<",\"queuePeak\":"<<peak<<",\"queueShed\":"<<shed<<",\"queueLastMs\":"<<lastNs/1000000.0<<",\"queueMaxMs\":"<<maxNs/1000000.0<<",\"audioFrames\":"<<audioFrames.load()<<",\"audioEnabled\":"<<(ae?"true":"false")<<"}"<<std::endl;
   }
-  void start(IDeckLink* device, BMDDisplayMode mode, bool unpremultiply, bool keyFill, bool withAudio) {
-    straight=keyFill&&unpremultiply;
+  void start(IDeckLink* device, BMDDisplayMode mode, bool unpremultiply, bool keyFill, bool withAudio, bool paceGraphics=true) {
+    straight=keyFill&&unpremultiply;bufferGraphics=keyFill&&paceGraphics;
     if(keyFill&&!externalKey(device))throw std::runtime_error("Selected device does not support external key/fill");
     check(device->QueryInterface(IID_IDeckLinkOutput,(void**)&output),"Output interface unavailable");
     const BMDPixelFormat pixelFormat=keyFill?bmdFormat8BitBGRA:bmdFormat8BitYUV;
@@ -164,6 +169,7 @@ public:
       // Disable any keyer left enabled by another application or a prior session.
       if(device->QueryInterface(IID_IDeckLinkKeyer,(void**)&keyer)==S_OK)check(keyer->Disable(),"Cannot disable keyer");
     }
+    if(bufferGraphics)graphics.allocate(latest.size());
     if(keyFill)check(device->QueryInterface(IID_IDeckLinkKeyer,(void**)&keyer),"Keyer interface unavailable");
     check(output->EnableVideoOutput(mode,bmdVideoOutputFlagDefault),"Cannot enable output (device busy or mode unavailable)");
     if(keyFill){check(keyer->Enable(true),"External keying could not be enabled");check(keyer->SetLevel(255),"Key level failed");}
@@ -200,7 +206,7 @@ public:
       void* converted=nullptr;check(convertedFrame->GetBytes(&converted),"Converted bytes unavailable");
       std::memcpy(prepared.data(),converted,prepared.size());
       std::lock_guard<std::mutex> lock(mutex);latest.swap(prepared);received++;
-    }else{std::lock_guard<std::mutex> lock(mutex);latest.swap(frame);received++;}
+    }else{std::lock_guard<std::mutex> lock(mutex);++received;if(bufferGraphics)graphics.enqueue(frame,received,clockNs());else latest.swap(frame);}
     logMetrics();
   }
   void stop() {
@@ -231,8 +237,9 @@ int main(int argc,char** argv) {
     IDeckLink* device=nullptr;int index=0;
     while(iterator->Next(&device)==S_OK) {if(deviceID(device,index)==argv[2])break;device->Release();device=nullptr;index++;}
     iterator->Release();if(!device)throw std::runtime_error("Configured device is not connected");
+    bool paceGraphics=true;for(int i=7;i<argc;i++)if(std::string(argv[i])=="--graphics-latest")paceGraphics=false;
     auto engine=new Engine();
-    try{engine->start(device,mode,argc<5||std::string(argv[4])!="premultiplied",argc<6||std::string(argv[5])!="fill-only",argc>6&&std::string(argv[6])=="--audio");}catch(...){device->Release();engine->stop();engine->Release();throw;}device->Release();
+    try{engine->start(device,mode,argc<5||std::string(argv[4])!="premultiplied",argc<6||std::string(argv[5])!="fill-only",argc>6&&std::string(argv[6])=="--audio",paceGraphics);}catch(...){device->Release();engine->stop();engine->Release();throw;}device->Release();
     std::thread audioThread;
     if(argc>6&&std::string(argv[6])=="--audio"&&fcntl(3,F_GETFD)!=-1)audioThread=std::thread([engine](){
       pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);

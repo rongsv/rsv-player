@@ -96,7 +96,7 @@ class Hardware {
     const width = channel.mode === '720p50' ? 1280 : 1920;
     const height = channel.mode === '720p50' ? 720 : 1080;
     const fps = channel.mode === '1080p25' ? 25 : channel.mode === '1080p5994' ? 60 : 50;
-    const child = spawn(helper, ['--output', channel.device, channel.mode, channel.alpha || 'straight', channel.outputMode || 'key-fill', channel.id===2?'--audio':'--no-audio'], { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
+    const child = spawn(helper, ['--output', channel.device, channel.mode, channel.alpha || 'straight', channel.outputMode || 'key-fill', channel.id===2?'--audio':'--no-audio',...(process.env.RSV_GFX_PACING==='latest'&&channel.id===1?['--graphics-latest']:[])], { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
     this.status[channel.id] = { status: 'starting', device: channel.device, mode: channel.mode };
     const opaque = channel.id === 2 && (channel.outputMode || 'key-fill') === 'fill-only';
     const window = new BrowserWindow({ show: false, useContentSize: true, width, height, transparent: !opaque, backgroundColor: opaque ? '#000000' : '#00000000', webPreferences: { preload:path.join(__dirname,'playout-preload.cjs'),additionalArguments:[channel.id===2?'--native-audio':'--mute-audio'],offscreen: true, backgroundThrottling: false, nodeIntegration: false, contextIsolation: true, sandbox: true } });
