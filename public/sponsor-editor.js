@@ -100,7 +100,7 @@ function renderSpecial(cue,card){
  const labels=el('div',undefined,'sponsor-status-labels');labels.append(el('span','Ready','sponsor-current-label'),el('small','','sponsor-next-label'));
  const clock=el('div',undefined,'sponsor-clock'),counter=el('output','—','sponsor-seconds');counter.setAttribute('aria-label','Remaining seconds');
  const track=el('div',undefined,'sponsor-time-track');track.append(el('div',undefined,'sponsor-time-fill'));clock.append(counter,track);status.append(labels,clock);card.querySelector('.cue-top').insertBefore(status,toggle);
- if(!sponsorOpen.has(cue.id)){updateSponsorStatus();return;}
+ if(!sponsorOpen.has(cue.id)){updateSponsorStatus(card);return;}
  const config=state.projects.find(p=>p.id===state.projectId).sponsor;if(!config)return;
  const list=el('div',undefined,'sponsor-playlist');list.onclick=e=>e.stopPropagation();card.append(list);
  function row(name,assetId,type,header=false){
@@ -116,13 +116,13 @@ function renderSpecial(cue,card){
   for(const slide of config.slides)row(slide.name,slide.assetId,'slide',slide.header);
   if(cue.sponsorMode==='full')for(const group of ['A','B']){list.append(el('div',`Video group ${group}`,'sponsor-group-label'));for(const video of config.videos.filter(v=>v.group===group))row(video.name,video.assetId,'video');}
  }
- updateSponsorStatus();
+ updateSponsorStatus(card);
 }
-function updateSponsorStatus(){
+function updateSponsorStatus(root=document){
  if(!state)return;const s=state.mediaSession;
  const entry=s&&(s.looping?s.loop?.[s.loopIndex%s.loop.length]:s.entries?.[s.step]);
  const next=s&&(s.looping?s.loop?.[(s.loopIndex+1)%s.loop.length]:s.entries?.[s.step+1]||s.loop?.[0]);
- for(const status of document.querySelectorAll('[data-sponsor-status]')){
+ for(const status of root.querySelectorAll('[data-sponsor-status]')){
   const label=status.querySelector('.sponsor-current-label'),nextLabel=status.querySelector('.sponsor-next-label'),counter=status.querySelector('.sponsor-seconds'),fill=status.querySelector('.sponsor-time-fill');
   const active=s?.cueId===status.dataset.sponsorStatus&&s.mode!=='empty';
   const remaining=active&&entry?.durationMs?Math.max(0,(s.stepAt+entry.durationMs-Date.now())/1000):null;
@@ -132,7 +132,7 @@ function updateSponsorStatus(){
   fill.style.transform=`scaleX(${remaining!==null?Math.max(0,Math.min(1,remaining*1000/entry.durationMs)):0})`;
   status.classList.toggle('is-running',active);
  }
- for(const row of document.querySelectorAll('[data-sponsor-asset]')){const live=s?.cueId===row.dataset.sponsorCue;row.classList.toggle('media-live',live&&row.dataset.sponsorAsset===entry?.assetId);row.classList.toggle('media-next',live&&row.dataset.sponsorAsset===next?.assetId&&next?.assetId!==entry?.assetId);}
+ for(const row of root.querySelectorAll('[data-sponsor-asset]')){const live=s?.cueId===row.dataset.sponsorCue;row.classList.toggle('media-live',live&&row.dataset.sponsorAsset===entry?.assetId);row.classList.toggle('media-next',live&&row.dataset.sponsorAsset===next?.assetId&&next?.assetId!==entry?.assetId);}
 }
 setInterval(()=>{if(!document.hidden)updateSponsorStatus();},100);
 
