@@ -203,8 +203,10 @@ on the Projects page can read the folder, list published projects and pull one.
 - **Publish to Drive** writes a complete project snapshot and copies only new or
   changed file contents. Shows, cues, timing/sizing settings, templates, fonts,
   public assets, referenced playback media and their originals are included.
-- Wait until Google Drive finishes uploading. On the show Mac, mark the sync folder
-  **Available offline**, wait for Drive, choose **Read folder**, then **Pull from Drive**.
+- Wait until Google Drive finishes uploading. On the show Mac, choose **Read folder**, then **Pull from Drive**. Pull reads
+  online-only files to trigger Drive downloads automatically and shows download progress.
+  Temporary availability errors retry for up to 15 minutes per file. Keep Drive
+  running and connected. **Available offline** is optional.
 - Pull updates the same project rather than creating duplicates. Matching files are
   reused locally; no transcoding is repeated. All playback is from the Mac's local
   app data, so Drive is never in the live playback path.
@@ -221,7 +223,7 @@ on the Projects page can read the folder, list published projects and pull one.
 
 The folder layout uses immutable, SHA-256-addressed file objects and a small project
 head written last. A new rundown-only revision therefore uploads only metadata.
-Incomplete or corrupt downloads are rejected before local files are installed.
+Incomplete downloads are awaited and retried; all checksums must pass before local files are installed.
 The file hashes are verified locally; the UI reports copied/reused file counts.
 Originals are retained for future editing, alongside the already normalized playback
 files. This is a transport feature, not a new media conversion.

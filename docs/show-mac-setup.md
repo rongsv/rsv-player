@@ -15,8 +15,8 @@ ask me to approve it in the normal macOS UI; do not bypass Gatekeeper.
 
 I will provide the Google Drive project sync folder. Resolve its local filesystem
 path under ~/Library/CloudStorage (do not assume the original Mac's username/path).
-Ensure the folder is downloaded locally / Available offline and wait for Drive to
-finish. Use Projects → Project sync → Read folder → select my project → Pull from
+Keep Google Drive running and connected. Pull downloads online-only files on demand;
+Available offline is optional. Use Projects → Project sync → Read folder → select my project → Pull from
 Drive, or the local HTTP API described below. Do not import/export ZIPs or overwrite
 another local project's edits without checking. Configure hardware and monitoring
 locally afterward; those settings intentionally do not travel with the project.

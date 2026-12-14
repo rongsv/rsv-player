@@ -387,6 +387,7 @@ function createServer({ storage, hardware, mediaRoot, actions, settingsFile,publ
       if(hardware){result.hardware=hardware.status;result.meter=hardware.lastMeter||null;}
       return json(200,result);
     }
+    if(url.pathname==='/api/project-sync/progress'&&req.method==='GET')return json(200,{busy:projectSync.busy,progress:projectSync.progress});
     if(url.pathname==='/api/project-sync'&&req.method==='POST'){
       let ownsSync=false;
       if(req.headers.origin&&req.headers.origin!==`http://${req.headers.host}`)return json(403,{error:'Origin rejected'});

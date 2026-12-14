@@ -14,7 +14,7 @@ function references(project){const ids=new Set();const visit=value=>{if(!value||
 async function atomicJSON(file,value){await fs.promises.mkdir(path.dirname(file),{recursive:true});const temp=file+'.'+crypto.randomUUID()+'.tmp';await fs.promises.writeFile(temp,JSON.stringify(value,null,2)+'\n');await fs.promises.rename(temp,file);}
 function projectContent(snapshot){const project=structuredClone(snapshot.project);for(const show of project.rundowns){delete show.selectedId;delete show.sponsorSelectedId;}return{project,timing:snapshot.timing,media:snapshot.media,files:snapshot.files};}
 class ProjectSync{
- constructor({library,publicRoot,settingsFile,backupRoot}){Object.assign(this,{library,publicRoot,settingsFile,backupRoot});this.busy=false;}
+ constructor({library,publicRoot,settingsFile,backupRoot,downloadWaitMs=900000,retryDelayMs=2000}){Object.assign(this,{library,publicRoot,settingsFile,backupRoot,downloadWaitMs,retryDelayMs});this.busy=false;this.progress=null;}
  connection(id){return readSettings(this.settingsFile).projectSync?.[id]||null;}
  remember(id,value){const settings=readSettings(this.settingsFile);settings.projectSync={...settings.projectSync,[id]:value};writeSettings(this.settingsFile,settings);}
  headFile(folder,id){if(!/^[\w-]+$/.test(id))throw Error('Invalid project identity');return path.join(folderPath(folder),'projects',id,'HEAD.json');}
@@ -30,7 +30,11 @@ class ProjectSync{
   const active=state.projectId===id,snapshot={format:FORMAT,version:VERSION,project:structuredClone(project),timing:structuredClone(state.timing),rundownId:active?state.rundownId:project.rundowns[0]?.id,selectedId:active?state.selectedId:null,media,files};
   return{snapshot,sources,revision:digest(projectContent(snapshot))};
  }
- async exclusive(fn){if(this.busy)throw Error('A project sync is already running');this.busy=true;try{return await fn();}finally{this.busy=false;}}
+ async waitForDownload(read,label){
+  const deadline=Date.now()+this.downloadWaitMs;
+  for(;;){this.progress={...this.progress,phase:'downloading',file:label,message:'Waiting for Google Drive to download / verify '+label};try{return await read();}catch(error){if(!(error instanceof SyntaxError)&&!['ENOENT','EIO','EBUSY','ETIMEDOUT','EAGAIN','ENETDOWN','ENETUNREACH','ECONNRESET','EINTR','ENXIO','EDRIVEPENDING'].includes(error.code))throw error;if(Date.now()>=deadline)throw Error('Google Drive has not finished downloading '+label+'. Check that Drive is running and connected, then Pull again. Your local project was not replaced.');await new Promise(r=>setTimeout(r,this.retryDelayMs));}}
+ }
+ async exclusive(fn){if(this.busy)throw Error('A project sync is already running');this.busy=true;this.progress={phase:'checking',message:'Checking project files'};try{return await fn();}finally{this.busy=false;}}
  async publish(state,id,folder){return this.exclusive(async()=>{
   folder=folderPath(folder);const old=await this.head(folder,id),connection=this.connection(id),capture=await this.capture(state,id),{snapshot,sources,revision}=capture;
   if(old&&old.revision!==revision&&(connection?.folder!==folder||connection?.revision!==old.revision))throw Error('Cloud project changed on another Mac. Pull it before publishing; nothing was overwritten.');
@@ -44,11 +48,11 @@ class ProjectSync{
  });}
  async pull(state,id,folder,{replaceLocal=false}={}){return this.exclusive(async()=>{
   folder=folderPath(folder);const head=await this.head(folder,id);if(!head)throw Error('No published project found in that folder');
-  const snapshot=JSON.parse(await fs.promises.readFile(path.join(folder,'projects',id,'revisions',head.revision+'.json'),'utf8'));
+  const snapshot=await this.waitForDownload(async()=>JSON.parse(await fs.promises.readFile(path.join(folder,'projects',id,'revisions',head.revision+'.json'),'utf8')),'project snapshot');
   if(snapshot.format!==FORMAT||snapshot.version!==VERSION||snapshot.project?.id!==id||!Array.isArray(snapshot.project.templates)||!snapshot.project.rundowns?.length||digest(projectContent(snapshot))!==head.revision)throw Error('Invalid or incomplete project snapshot');
   const existing=state.projects.find(p=>p.id===id),connection=this.connection(id);
   if(existing&&!replaceLocal){const local=await this.capture(state,id);if(local.revision!==head.revision&&(connection?.folder!==folder||connection?.localRevision!==local.revision))throw Error('Local project has unpublished changes. Publish them first, or choose Replace local changes (a backup is kept).');}
-  const plans=[];
+  const plans=[];let checked=0;const total=Object.keys(snapshot.files||{}).length;
   for(const[relative,info]of Object.entries(snapshot.files||{})){
    if(!/^[a-f0-9]{64}$/.test(info.sha256)||!Number.isSafeInteger(info.bytes)||info.bytes<0)throw Error('Invalid sync checksum');
    const parts=relative.split('/');let destination;
@@ -57,15 +61,16 @@ class ProjectSync{
    else if(parts[0]==='public-assets')destination=safePath(path.join(this.publicRoot,'assets'),parts.slice(1).join('/'));
    else throw Error('Unknown project file location');
    noLinks(parts[0]==='media'?this.library.root:this.publicRoot,destination);
+   this.progress={phase:'checking',file:relative,completed:checked++,total,message:'Checking / downloading '+relative};
    if(fs.existsSync(destination)&&await hashFile(destination)===info.sha256){plans.push({reuse:true});continue;}
-   const source=path.join(folder,'objects',info.sha256);if(!fs.existsSync(source)||fs.statSync(source).size!==info.bytes||await hashFile(source)!==info.sha256)throw Error('Drive is still syncing or a file is damaged. Make the sync folder available offline and retry: '+relative);
+   const source=path.join(folder,'objects',info.sha256);await this.waitForDownload(async()=>{const checksum=await hashFile(source),stat=await fs.promises.stat(source);if(stat.size!==info.bytes||checksum!==info.sha256){const error=Error('Drive file is incomplete');error.code='EDRIVEPENDING';throw error;}},relative);
    plans.push({relative,source,destination,info});
   }
   for(const assetId of references(snapshot.project)){const asset=snapshot.media?.[assetId];if(!asset||!snapshot.files[`media/${assetId}/${asset.file}`])throw Error('Snapshot is missing referenced media: '+assetId);}
   const backup=path.join(this.backupRoot,new Date().toISOString().replace(/[:.]/g,'-')+'-'+crypto.randomUUID());await fs.promises.mkdir(backup,{recursive:true});
   await atomicJSON(path.join(backup,'state.json'),state);await atomicJSON(path.join(backup,'library.json'),this.library.assets);
   let copiedFiles=0,reusedFiles=0,bytesCopied=0;
-  for(const plan of plans){if(plan.reuse){reusedFiles++;continue;}const{relative,source,destination,info}=plan;if(fs.existsSync(destination)){const save=safePath(backup,'files/'+relative);await fs.promises.mkdir(path.dirname(save),{recursive:true});await fs.promises.copyFile(destination,save);}await fs.promises.mkdir(path.dirname(destination),{recursive:true});const temp=destination+'.'+crypto.randomUUID()+'.tmp';try{await fs.promises.copyFile(source,temp);if(await hashFile(temp)!==info.sha256)throw Error('Drive file changed while downloading; retry');await fs.promises.rename(temp,destination);}finally{await fs.promises.rm(temp,{force:true});}copiedFiles++;bytesCopied+=info.bytes;}
+  for(const plan of plans){this.progress={phase:'installing',completed:copiedFiles+reusedFiles,total:plans.length,message:'Installing verified local files'};if(plan.reuse){reusedFiles++;continue;}const{relative,source,destination,info}=plan;if(fs.existsSync(destination)){const save=safePath(backup,'files/'+relative);await fs.promises.mkdir(path.dirname(save),{recursive:true});await fs.promises.copyFile(destination,save);}await fs.promises.mkdir(path.dirname(destination),{recursive:true});const temp=destination+'.'+crypto.randomUUID()+'.tmp';try{await fs.promises.copyFile(source,temp);if(await hashFile(temp)!==info.sha256)throw Error('Drive file changed while downloading; retry');await fs.promises.rename(temp,destination);}finally{await fs.promises.rm(temp,{force:true});}copiedFiles++;bytesCopied+=info.bytes;}
   for(const[assetId,asset]of Object.entries(snapshot.media))this.library.assets[assetId]={...asset,id:assetId,status:'ready',url:`/media/${assetId}/${asset.file}`};this.library.save();
   const next=structuredClone(state),index=next.projects.findIndex(p=>p.id===id);if(index<0)next.projects.push(snapshot.project);else next.projects[index]=snapshot.project;
   next.projectId=id;next.rundownId=snapshot.project.rundowns.some(r=>r.id===snapshot.rundownId)?snapshot.rundownId:snapshot.project.rundowns[0].id;next.selectedId=snapshot.selectedId||null;next.timing=snapshot.timing;next.layers={};next.mediaSession=null;next.sponsorLock=null;next.revision++;
