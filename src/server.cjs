@@ -445,6 +445,7 @@ function createServer({ storage, hardware, mediaRoot, actions, settingsFile,publ
         return json(200, await productionStatus());
       } catch (error) { return json(400, { error: error.message }); }
     }
+    if(url.pathname==='/api/app/health'&&req.method==='GET')return json(200,{version:currentVersion(),pid:process.pid});
     if (url.pathname === '/api/app/update' && req.method === 'GET') return json(200, await updateStatus(url.searchParams.get('refresh') === '1'));
     if (url.pathname === '/api/app/update' && req.method === 'POST') {
       if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) return json(403, { error: 'Origin rejected' });

@@ -233,3 +233,13 @@ Originals are retained for future editing, alongside the already normalized play
 files. This is a transport feature, not a new media conversion.
 
 For Codex-assisted setup on a new Mac, see `docs/show-mac-setup.md`.
+
+### Update relaunch verification (0.1.46+)
+
+The updater waits for the previous application process to exit as well as its server
+port to close. It launches the installed app executable with updater-only Node/IPC
+variables removed and its data profile explicitly preserved. Success is recorded
+only after `/api/app/health` confirms the expected version and new process ID.
+`update.log` records this confirmation; `update-relaunch.log` captures startup output.
+An older updater performs the update that installs this fix, so that one transition
+may still need manually opening the newly installed app.
