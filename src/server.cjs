@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const {ProjectSync}=require('./project-sync.cjs');
 const {MediaLibrary}=require('./media/library.cjs');
 const {exportProjectFiles,importProjectFiles}=require('./project-files.cjs');
 const {mediaRoute}=require('./media/server.cjs');
@@ -14,6 +15,8 @@ const { initial, command, restore, persisted, sync } = require('./state.cjs');
 function createServer({ storage, hardware, mediaRoot, actions, settingsFile,publicRoot } = {}) {
   const library=new MediaLibrary(mediaRoot);
   let state = initial(); const clients = new Set(), root = publicRoot?path.resolve(publicRoot):path.resolve(__dirname, '../public'), appSettingsFile = settingsFile || defaultSettingsFile();
+  const projectSync=new ProjectSync({library,publicRoot:root,settingsFile:appSettingsFile,backupRoot:path.join(path.dirname(storage||appSettingsFile),'sync-backups')});
+  let syncRequestBusy=false;
   let eventLoopLagMs = 0, eventLoopAt = Date.now();
   const eventLoopProbe = setInterval(() => { const now = Date.now(); eventLoopLagMs = Math.max(0, now - eventLoopAt - 1000); eventLoopAt = now; }, 1000);
   eventLoopProbe.unref?.();
@@ -366,6 +369,7 @@ function createServer({ storage, hardware, mediaRoot, actions, settingsFile,publ
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const json = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if(syncRequestBusy&&req.method==='POST'&&url.pathname!=='/api/project-sync')return json(400,{error:'Wait for project sync to finish before changing the player'});
     if(await mediaRoute(req,res,url,library,json))return;
     if(url.pathname==='/api/sponsor-plan'){const config=state.projects.find(p=>p.id===state.projectId).sponsor;return json(200,config?sponsor.plan(config,library.assets):null);}
     if (url.pathname === '/api/state') return json(200, state);
@@ -382,6 +386,23 @@ function createServer({ storage, hardware, mediaRoot, actions, settingsFile,publ
       const result={ts:Date.now(),app:appPerformance,server:serverPerformance};
       if(hardware){result.hardware=hardware.status;result.meter=hardware.lastMeter||null;}
       return json(200,result);
+    }
+    if(url.pathname==='/api/project-sync'&&req.method==='POST'){
+      let ownsSync=false;
+      if(req.headers.origin&&req.headers.origin!==`http://${req.headers.host}`)return json(403,{error:'Origin rejected'});
+      try{
+        let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)throw Error('Request too large');}const input=JSON.parse(body||'{}');
+        if(input.action==='choose-folder'){if(!actions?.chooseSyncFolder)throw Error('Use the dedicated app to browse, or paste the local folder path');return json(200,{folder:await actions.chooseSyncFolder()});}
+        const connection=projectSync.connection(input.projectId),folder=input.folder||connection?.folder;
+        if(input.action==='status')return json(200,{connection,projects:folder?await projectSync.list(folder):[]});
+        if(!['publish','pull'].includes(input.action))throw Error('Unknown project sync action');
+        if(syncRequestBusy)throw Error('A project sync is already running');syncRequestBusy=ownsSync=true;
+        if(Object.keys(state.layers).length||state.mediaSession&&state.mediaSession.mode!=='empty')throw Error('Clear GFX and VB / STK before syncing. Sync is disabled during playout.');
+        if(library.busy||Object.values(library.assets).some(a=>['queued','processing'].includes(a.status)))throw Error('Wait for media processing to finish before syncing');
+        if(input.action==='publish')return json(200,await projectSync.publish(structuredClone(state),input.projectId,folder));
+        const result=await projectSync.pull(structuredClone(state),input.projectId,folder,{replaceLocal:input.replaceLocal===true});
+        const nextState=restore(persisted(result.state));if(storage){await fs.promises.mkdir(path.dirname(storage),{recursive:true});await fs.promises.writeFile(storage+'.sync.tmp',JSON.stringify(persisted(nextState),null,2));await fs.promises.rename(storage+'.sync.tmp',storage);}state=nextState;projectSync.remember(input.projectId,result.checkpoint);reconcileTimers();broadcast();return json(200,result.result);
+      }catch(error){return json(400,{error:error.message});}finally{if(ownsSync)syncRequestBusy=false;}
     }
     if(url.pathname==='/api/project/export' && req.method==='GET'){
       const project=state.projects.find(p=>p.id===(url.searchParams.get('projectId')||state.projectId));
@@ -470,6 +491,7 @@ function createServer({ storage, hardware, mediaRoot, actions, settingsFile,publ
         let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 65536) throw new Error('Request too large'); }
         const input = control && url.pathname.startsWith('/api/control/') ? { action: control } : JSON.parse(body);
         if(input.action==='project-logo'&&input.assetId!==null){const asset=library.assets[input.assetId];if(asset?.status!=='ready'||asset.kind!=='image')throw Error('Project logo must be a ready image');}
+        if(projectSync.busy)throw Error('Wait for project sync to finish before changing the player');
         if (input.action === 'configure') {
           const trial = structuredClone(state); command(trial, input);
           if (input.channels.some(c => c.driver === 'blackmagic') && !hardware) throw new Error('Start the native desktop host to use Desktop Video output');
