@@ -102,3 +102,13 @@ See `docs/deployment.md`.
 A change is done when `npm test` and `npm run check` pass, and `npm run doctor` shows no
 new failures. Hardware/SDI cannot be verified on this machine unless a device is attached —
 say so instead of claiming it works.
+
+## Two-Mac delivery workflow
+
+The user operates a second Apple Silicon show Mac. After meaningful app changes,
+push the tested code to GitHub and publish a new versioned self-contained app release
+so the other Mac can use its in-app updater. Committing locally alone does not deliver
+an update. Keep release tags and the default branch current. Never put project data
+or media in GitHub. Project/template/media changes travel separately via manual
+**Project sync → Publish to Drive / Pull from Drive**; see `docs/deployment.md`.
+Do not automatically pull or publish projects during playout.

@@ -192,3 +192,38 @@ source-media/     raw media/ sources (unless --no-source)
 
 SDI output, key/fill alignment and sustained frame rate are not verifiable without a
 physical device; treat a clean build/render as the limit of what can be checked here.
+
+## Manual incremental project sync (Google Drive)
+
+In **Projects → Project sync**, choose a folder in your locally installed Google
+Drive. Each Mac chooses its own local path; matching usernames or absolute paths
+are unnecessary. Open a project first to publish it. On a new Mac, the same dialog
+on the Projects page can read the folder, list published projects and pull one.
+
+- **Publish to Drive** writes a complete project snapshot and copies only new or
+  changed file contents. Shows, cues, timing/sizing settings, templates, fonts,
+  public assets, referenced playback media and their originals are included.
+- Wait until Google Drive finishes uploading. On the show Mac, mark the sync folder
+  **Available offline**, wait for Drive, choose **Read folder**, then **Pull from Drive**.
+- Pull updates the same project rather than creating duplicates. Matching files are
+  reused locally; no transcoding is repeated. All playback is from the Mac's local
+  app data, so Drive is never in the live playback path.
+- Hardware routing, output devices, monitoring devices and server settings remain
+  local to each Mac. Configure them on the show Mac after its first pull.
+- Sync is manual and disabled while outputs are active. Changes from another Mac
+  produce a conflict instead of silently overwriting them. Publish before changing
+  editing Macs, then Pull on the next editing Mac. Drive itself must finish syncing
+  before another Mac publishes; this is not a simultaneous collaborative editor.
+- Pull refuses unpublished local changes. **Replace local changes** explicitly
+  permits replacement and keeps a backup in `sync-backups/` beside `project.json`.
+  Overwritten templates/assets also have file backups there. Nothing is deleted
+  from the Drive object store or unrelated local projects/media.
+
+The folder layout uses immutable, SHA-256-addressed file objects and a small project
+head written last. A new rundown-only revision therefore uploads only metadata.
+Incomplete or corrupt downloads are rejected before local files are installed.
+The file hashes are verified locally; the UI reports copied/reused file counts.
+Originals are retained for future editing, alongside the already normalized playback
+files. This is a transport feature, not a new media conversion.
+
+For Codex-assisted setup on a new Mac, see `docs/show-mac-setup.md`.
