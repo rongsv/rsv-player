@@ -214,4 +214,4 @@ app.on('window-all-closed', () => {});
 // Deliberately no activate handler: the controller opens only from the menu bar.
 // macOS sends 'activate' during launch, which would otherwise open the window.
 app.on('second-instance',()=>{});
-app.on('before-quit', () => { quitting = true; controlBridge?.close();if (powerBlock !== undefined) powerSaveBlocker.stop(powerBlock); clearInterval(hardwarePoll); hardware.stop(); server?.close(); });
+require('./shutdown.cjs').installShutdown(app,{begin:()=>{quitting=true;controlBridge?.close();if(powerBlock!==undefined)powerSaveBlocker.stop(powerBlock);clearInterval(hardwarePoll);server?.close();},stop:()=>hardware.stop()});

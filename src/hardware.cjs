@@ -4,6 +4,7 @@ const { BrowserWindow, nativeImage, ipcMain } = require('electron');
 const{outputURL}=require('./outputs.cjs');
 const { bitmapForOutput } = require('./frame.cjs');
 const {SDITrace}=require('./sdi-trace.cjs');
+function rendererId(window){if(!window||window.isDestroyed())return null;const contents=window.webContents;return contents&&!contents.isDestroyed()?contents.id:null;}
 const helper = path.resolve(__dirname, '../native/bin/html-player-decklink');
 class Hardware {
   constructor({traceRoot=path.resolve('.local/sdi-traces')}={}) {
@@ -11,11 +12,11 @@ class Hardware {
     this.outputs=new Map();this.status={};this.meterListeners=new Set();this.lastMeter=null;
     this.discoveryCache=null;this.discoveryAt=0;this.discoveryPromise=null;
     this.audioCache=null;this.audioAt=0;
-    ipcMain.on('rsv-trace-clock', (event,value)=>{if(this.outputs.get(1)?.window.webContents.id===event.sender.id)this.trace.rendererClock(value);});
-    ipcMain.on('rsv-trace-renderer', (event,value)=>{if(this.outputs.get(1)?.window.webContents.id===event.sender.id&&value?.buffer instanceof ArrayBuffer)this.trace.rendererData(value);});
+    ipcMain.on('rsv-trace-clock', (event,value)=>{if(!this.stopping&&rendererId(this.outputs.get(1)?.window)===event.sender.id)this.trace.rendererClock(value);});
+    ipcMain.on('rsv-trace-renderer', (event,value)=>{if(!this.stopping&&rendererId(this.outputs.get(1)?.window)===event.sender.id&&value?.buffer instanceof ArrayBuffer)this.trace.rendererData(value);});
     ipcMain.on('html-player-audio',(event,buffer)=>{
       if(!(buffer instanceof ArrayBuffer)||buffer.byteLength>65536)return;
-      const item=[...this.outputs.values()].find(item=>item.window.webContents.id===event.sender.id);
+      const item=[...this.outputs.values()].find(item=>!this.stopping&&rendererId(item.window)===event.sender.id);
       const pipe=item?.child?.stdio[3];
       if(!pipe?.writable)return;
       const status=this.status[2]||(this.status[2]={});
@@ -36,11 +37,11 @@ class Hardware {
     ipcMain.on('html-player-monitor-status',(event,status)=>{if(this.ownsAudioRenderer(event.sender.id)&&status&&typeof status==='object')this.status[2]={...this.status[2],monitorStatus:status.error?'error':status.active?'monitoring':'off',monitorError:status.error||undefined};});
   }
   onMeter(listener){this.meterListeners.add(listener);return()=>this.meterListeners.delete(listener);}
-  ownsAudioRenderer(id){return this.outputs.get(2)?.window.webContents.id===id||this.monitorHost?.window.webContents.id===id;}
+  ownsAudioRenderer(id){return !this.stopping&&(rendererId(this.outputs.get(2)?.window)===id||rendererId(this.monitorHost?.window)===id);}
   setMonitorVolume(volume){
     const channel=this.channels?.find(c=>c.id===2);if(channel)channel.monitorVolume=volume;
     const window=this.outputs.get(2)?.window||this.monitorHost?.window;
-    if(window&&!window.isDestroyed())window.webContents.send('html-player-monitor-volume',volume);
+    if(!this.stopping&&rendererId(window)!==null)window.webContents.send('html-player-monitor-volume',volume);
   }
   audioDevices(){
     if(this.audioCache&&Date.now()-this.audioAt<30000)return Promise.resolve(this.audioCache);
@@ -61,7 +62,7 @@ class Hardware {
     return this.discoveryPromise;
   }
   async configure(channels, base) {
-    const discovery = await this.discover({ force: true });
+    if(this.stopping)return;const discovery = await this.discover({ force: true });if(this.stopping)return;
     const used = new Set();
     for (const channel of channels.filter(c => c.driver === 'blackmagic')) {
       const device = discovery.devices.find(d => d.id === channel.device);
@@ -72,20 +73,20 @@ class Hardware {
     }
     const previous=this.channels||[];
     for(const old of previous)if(!channels.some(c=>c.id===old.id&&JSON.stringify(c)===JSON.stringify(old)))await this.stopOutput(old.id);
-    this.channels=structuredClone(channels);this.base=base;
+    if(this.stopping)return;this.channels=structuredClone(channels);this.base=base;
     const media=channels.find(c=>c.id===2);if(media?.driver==='browser'&&!this.monitorHost)this.startMonitorHost(media);
     await this.reconnect(discovery);
   }
   async reconnect(discovery) {
-    if (this.checking) return;
+    if (this.stopping||this.checking) return;
     this.checking = true;
     try {
-      discovery ||= await this.discover();
+      discovery ||= await this.discover();if(this.stopping)return;
       for (const channel of (this.channels || []).filter(c => c.driver === 'blackmagic')) {
         const device = discovery.devices.find(d => d.id === channel.device);
         if (!device) {
           const existing = this.outputs.get(channel.id);
-          if (existing) { existing.child.stdin.end(); if (!existing.window.isDestroyed()) existing.window.destroy(); }
+          if (existing) await this.stopOutput(channel.id);
           this.status[channel.id] = { status: 'missing', error: `MISSING: ${channel.deviceName || channel.device}` };
           if(channel.id===2&&!this.monitorHost)this.startMonitorHost(channel);
         } else if (!this.outputs.has(channel.id)) {
@@ -97,6 +98,7 @@ class Hardware {
     } finally { this.checking = false; }
   }
   start(channel, base) {
+    if(this.stopping)return;
     const width = channel.mode === '720p50' ? 1280 : 1920;
     const height = channel.mode === '720p50' ? 720 : 1080;
     const fps = channel.mode === '1080p25' ? 25 : channel.mode === '1080p5994' ? 60 : 50;
@@ -112,7 +114,7 @@ class Hardware {
     let painted=0,sent=0,superseded=0,conversionMs=0,restarting=false,lastPaintAt=performance.now(),idleRefreshes=0;
     const metrics=()=>({painted,sent,superseded,idleRefreshes,bitmapMs:sent?Number((conversionMs/sent).toFixed(2)):0});
     const write = (image,paintId=painted) => {
-      if (child.stdin.destroyed||image.isEmpty()) return;
+      if (this.stopping||child.stdin.destroyed||child.stdin.writableEnded||image.isEmpty()) return;
       trace(21,sent+1,paintId);const started=performance.now();let bitmap;
       try { bitmap=bitmapForOutput(image,width,height,nativeImage); }
       catch(error){this.status[channel.id]={status:'error',error:error.message};return;}
@@ -122,16 +124,16 @@ class Hardware {
       sent++;trace(23,sent,paintId,child.stdin.writableLength);const sequence=sent;blocked=this.trace.active&&channel.id===1?!child.stdin.write(bitmap,()=>trace(25,sequence,paintId)):!child.stdin.write(bitmap);trace(24,sent,paintId,blocked?1:0,child.stdin.writableLength);
     };
     child.stdin.on('drain', () => { trace(26,sent);blocked = false; if (pending) { const image = pending; pending = undefined; write(image,pendingPaint); } });
-    child.stdin.on('error', error => { this.status[channel.id] = { status: 'error', error: error.message }; });
+    child.stdin.on('error', error => { if(this.stopping||!this.outputs.has(channel.id))return;this.status[channel.id] = { status: 'error', error: error.message }; });
     child.stdout.on('data', chunk => {
-      outputText += chunk;
+      if(this.stopping||this.outputs.get(channel.id)?.child!==child)return;outputText += chunk;
       const lines = outputText.split('\n'); outputText = lines.pop();
       for (const line of lines) { try { this.status[channel.id] = { ...this.status[channel.id],device: channel.device, mode: channel.mode, ...JSON.parse(line),renderer:metrics() }; } catch {} }
     });
     child.stderr.on('data', chunk => console.error(`[Desktop Video channel ${channel.id}] ${chunk}`));
-    child.on('error', error => { this.status[channel.id] = { status: 'error', error: error.message }; window.destroy(); });
+    child.on('error', error => { if(!this.stopping)this.status[channel.id] = { status: 'error', error: error.message };if(!window.isDestroyed())window.destroy(); });
     child.on('exit', code => {
-      if (this.outputs.get(channel.id)?.child === child) this.outputs.delete(channel.id);
+      if(this.outputs.get(channel.id)?.child!==child)return;this.outputs.delete(channel.id);
       if (this.status[channel.id]?.status === 'missing') return;
       if (this.status[channel.id]?.status !== 'error') this.status[channel.id] = { status: code === 0 ? 'stopped' : 'error', error: code ? `Native output exited (${code})` : undefined };
       if (!window.isDestroyed()) window.destroy();
@@ -151,7 +153,7 @@ class Hardware {
     window.once('closed',()=>clearInterval(idleRefresh));
     window.loadURL(outputURL(base,channel));
     window.webContents.on('render-process-gone', () => {
-      if (restarting || this.outputs.get(channel.id)?.window !== window) return;
+      if (this.stopping || restarting || this.outputs.get(channel.id)?.window !== window) return;
       restarting = true;
       this.status[channel.id] = { status: 'error', error: 'Output renderer crashed; restarting' };
       this.stopOutput(channel.id).then(() => this.reconnect()).catch(error => { this.status[channel.id] = { status: 'error', error: error.message }; });
@@ -159,6 +161,7 @@ class Hardware {
     this.outputs.set(channel.id, { child, window });
   }
   startMonitorHost(channel){
+    if(this.stopping)return;
     // This renderer owns playback when no hardware renderer exists. Chromium
     // sends its mix straight to the listening device; there is no PCM helper.
     const window=new BrowserWindow({show:false,width:1920,height:1080,webPreferences:{preload:path.join(__dirname,'playout-preload.cjs'),additionalArguments:['--system-audio'],backgroundThrottling:false,nodeIntegration:false,contextIsolation:true,sandbox:true}});
@@ -166,10 +169,13 @@ class Hardware {
   }
   async stopMonitorHost(){const host=this.monitorHost;if(!host)return;this.monitorHost=null;if(!host.window.isDestroyed())host.window.destroy();}
   async stopOutput(id){
-    if(id===2)await this.stopMonitorHost();const item=this.outputs.get(id);
-    if(item){if(!item.window.isDestroyed())item.window.destroy();item.child.stdio[3]?.end();item.child.stdin.end();await new Promise(resolve=>{if(item.child.exitCode!==null)return resolve();const timeout=setTimeout(()=>{item.child.kill();resolve();},3000);item.child.once('exit',()=>{clearTimeout(timeout);resolve();});});this.outputs.delete(id);}
-    delete this.status[id];
+    const item=this.outputs.get(id);this.outputs.delete(id);
+    // Revoke IPC ownership before destroying a renderer or awaiting its helper.
+    if(id===2)await this.stopMonitorHost();
+    if(item){if(!item.window.isDestroyed())item.window.destroy();item.child.stdio[3]?.end();item.child.stdin.end();await new Promise(resolve=>{if(item.child.exitCode!==null)return resolve();const timeout=setTimeout(()=>{item.child.kill();resolve();},3000);item.child.once('exit',()=>{clearTimeout(timeout);resolve();});});}
+    if(!this.outputs.has(id))delete this.status[id];
   }
-  async stop(){for(const id of new Set([...this.outputs.keys(),2]))await this.stopOutput(id);this.status={};}
+  stop(){if(this.stopPromise)return this.stopPromise;this.stopping=true;this.meterListeners.clear();this.stopPromise=Promise.all([...new Set([...this.outputs.keys(),2])].map(id=>this.stopOutput(id))).then(()=>{this.status={};});return this.stopPromise;}
+
 }
 module.exports = { Hardware };
