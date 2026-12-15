@@ -1,3 +1,9 @@
 const {contextBridge,ipcRenderer}=require('electron');
 const mode=process.argv.includes('--mute-audio')?'muted':process.argv.includes('--native-audio')?'native':'system';
 contextBridge.exposeInMainWorld('nativeAudio',{mode,meter(peak){if(Array.isArray(peak)&&peak.length===2)ipcRenderer.send('html-player-meter',peak);},monitor:()=>ipcRenderer.invoke('html-player-monitor-config'),onMonitorVolume(callback){ipcRenderer.on('html-player-monitor-volume',(_event,value)=>callback(value));},monitorStatus(status){ipcRenderer.send('html-player-monitor-status',status);},write(buffer){if(mode==='native'&&buffer instanceof ArrayBuffer&&buffer.byteLength<=65536)ipcRenderer.send('html-player-audio',buffer);}});
+// Opt-in, bounded renderer trace. No per-frame IPC or file I/O during capture.
+let traceRows=null,traceCount=0,traceOverflow=0,traceEnabled=false;const traceListeners=new Set();
+function traceMark(stage,seq=0,a=0,b=0,c=0,us=performance.now()*1000){if(!traceEnabled)return;if(traceCount>=65536){traceOverflow++;return;}const i=traceCount++*6;traceRows[i]=us;traceRows[i+1]=stage;traceRows[i+2]=seq;traceRows[i+3]=a;traceRows[i+4]=b;traceRows[i+5]=c;}
+ipcRenderer.on('rsv-trace-clock',(_event,id)=>ipcRenderer.send('rsv-trace-clock',{id,us:performance.now()*1000}));
+ipcRenderer.on('rsv-trace-enabled',(_event,enabled)=>{if(enabled){traceRows=new Float64Array(65536*6);traceCount=0;traceOverflow=0;traceEnabled=true;}else{traceMark(220);traceEnabled=false;}for(const fn of traceListeners)fn(enabled);if(!enabled&&traceRows){ipcRenderer.send('rsv-trace-renderer',{buffer:traceRows.buffer.slice(0,traceCount*48),count:traceCount,overflow:traceOverflow});traceRows=null;}});
+contextBridge.exposeInMainWorld('nativeTrace',{mark:traceMark,markAt:(stage,seq,us,a=0,b=0,c=0)=>traceMark(stage,seq,a,b,c,us),onEnabled:fn=>{traceListeners.add(fn);}});

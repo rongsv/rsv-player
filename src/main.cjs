@@ -7,7 +7,7 @@ const {installControlBridge}=require('./control-bridge.cjs');
 const { readSettings } = require('./settings.cjs');
 const playerUserData=process.env.RSV_DATA_HOME||path.join(app.getPath('appData'),'html-player');app.setName('RSV Player');app.setPath('userData',playerUserData);process.title='RSV Player';
 const settingsFile=path.join(playerUserData,'settings.json');
-const hardware = new Hardware();
+const hardware = new Hardware({traceRoot:path.join(playerUserData,'diagnostics','sdi-traces')});
 
 function compareVersions(a, b) {
   const left = String(a).replace(/^v/, '').split(/[.+-]/).map(Number);
@@ -185,7 +185,7 @@ app.whenReady().then(() => {
   if(process.platform==='darwin'){app.setActivationPolicy('regular');app.dock.show();const dockIcon=nativeImage.createFromPath(path.resolve(__dirname,'../assets/app-icon.png'));if(!dockIcon.isEmpty())app.dock.setIcon(dockIcon);}
   powerBlock = powerSaveBlocker.start('prevent-app-suspension');
   const port = readSettings(settingsFile).port;
-  server = createServer({ storage: path.join(app.getPath('userData'), 'project.json'),mediaRoot:process.env.RSV_MEDIA_DIR,publicRoot:process.env.RSV_PUBLIC_ROOT, hardware, settingsFile, actions: { chooseSyncFolder:async()=>{const result=await dialog.showOpenDialog({title:'Choose RSV Player Sync folder in Google Drive',properties:['openDirectory','createDirectory']});return result.canceled?null:result.filePaths[0];}, installUpdate: beginInstall, restart: restartApp, performance: () => perfCache || performanceSnapshot() } });
+  server = createServer({ storage: path.join(app.getPath('userData'), 'project.json'),mediaRoot:process.env.RSV_MEDIA_DIR,publicRoot:process.env.RSV_PUBLIC_ROOT, hardware, settingsFile, actions: { showController:controller, chooseSyncFolder:async()=>{const result=await dialog.showOpenDialog({title:'Choose RSV Player Sync folder in Google Drive',properties:['openDirectory','createDirectory']});return result.canceled?null:result.filePaths[0];}, installUpdate: beginInstall, restart: restartApp, performance: () => perfCache || performanceSnapshot() } });
   controlBridge=installControlBridge({ipcMain,server,hardware,getBase:()=>base,getWindows:()=>[controllerWindow,monitorWindow]});
   server.on('error', error => { dialog.showErrorBox('RSV Player', `Cannot use port ${port}: ${error.message}`); if (!quitting) app.quit(); });
   server.listen(port, '127.0.0.1', () => {

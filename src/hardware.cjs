@@ -3,12 +3,16 @@ const path = require('node:path');
 const { BrowserWindow, nativeImage, ipcMain } = require('electron');
 const{outputURL}=require('./outputs.cjs');
 const { bitmapForOutput } = require('./frame.cjs');
+const {SDITrace}=require('./sdi-trace.cjs');
 const helper = path.resolve(__dirname, '../native/bin/html-player-decklink');
 class Hardware {
-  constructor() {
+  constructor({traceRoot=path.resolve('.local/sdi-traces')}={}) {
+    this.trace=new SDITrace(traceRoot);
     this.outputs=new Map();this.status={};this.meterListeners=new Set();this.lastMeter=null;
     this.discoveryCache=null;this.discoveryAt=0;this.discoveryPromise=null;
     this.audioCache=null;this.audioAt=0;
+    ipcMain.on('rsv-trace-clock', (event,value)=>{if(this.outputs.get(1)?.window.webContents.id===event.sender.id)this.trace.rendererClock(value);});
+    ipcMain.on('rsv-trace-renderer', (event,value)=>{if(this.outputs.get(1)?.window.webContents.id===event.sender.id&&value?.buffer instanceof ArrayBuffer)this.trace.rendererData(value);});
     ipcMain.on('html-player-audio',(event,buffer)=>{
       if(!(buffer instanceof ArrayBuffer)||buffer.byteLength>65536)return;
       const item=[...this.outputs.values()].find(item=>item.window.webContents.id===event.sender.id);
@@ -96,25 +100,28 @@ class Hardware {
     const width = channel.mode === '720p50' ? 1280 : 1920;
     const height = channel.mode === '720p50' ? 720 : 1080;
     const fps = channel.mode === '1080p25' ? 25 : channel.mode === '1080p5994' ? 60 : 50;
-    const child = spawn(helper, ['--output', channel.device, channel.mode, channel.alpha || 'straight', channel.outputMode || 'key-fill', channel.id===2?'--audio':'--no-audio',...(process.env.RSV_GFX_PACING==='latest'&&channel.id===1?['--graphics-latest']:[])], { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
+    const child = spawn(helper, ['--output', channel.device, channel.mode, channel.alpha || 'straight', channel.outputMode || 'key-fill', channel.id===2?'--audio':'--no-audio',...(process.env.RSV_GFX_PACING==='latest'&&channel.id===1?['--graphics-latest']:[]),...(channel.id===1?['--trace-dir='+this.trace.root]:[])], { stdio: ['pipe', 'pipe', 'pipe', 'pipe','pipe'] });
     this.status[channel.id] = { status: 'starting', device: channel.device, mode: channel.mode };
     const opaque = channel.id === 2 && (channel.outputMode || 'key-fill') === 'fill-only';
     const window = new BrowserWindow({ show: false, useContentSize: true, width, height, transparent: !opaque, backgroundColor: opaque ? '#000000' : '#00000000', webPreferences: { preload:path.join(__dirname,'playout-preload.cjs'),additionalArguments:[channel.id===2?'--native-audio':'--mute-audio'],offscreen: true, backgroundThrottling: false, nodeIntegration: false, contextIsolation: true, sandbox: true } });
+    window.webContents.on('console-message',(_event,details)=>{if(channel.id===1&&details?.level==='error'){this.trace.rendererProblems??=[];this.trace.rendererProblems.push({message:details.message,line:details.lineNumber,source:details.sourceId});if(this.trace.rendererProblems.length>20)this.trace.rendererProblems.shift();}});
     child.stdio[3].on('error',error=>{console.error('Native audio pipe:',error.message);});
-    let blocked = false, pending, outputText = '';
+    let blocked = false, pending,pendingPaint=0, outputText = '',controlText='';
+    if(channel.id===1){child.stdio[4].on('data',chunk=>{controlText+=chunk;const lines=controlText.split('\n');controlText=lines.pop();for(const line of lines)this.trace.control(line);});child.stdio[4].on('error',()=>{});}
+    const trace=(stage,seq=0,a=0,b=0,c=0)=>{if(channel.id===1)this.trace.record(stage,seq,a,b,c);};
     let painted=0,sent=0,superseded=0,conversionMs=0,restarting=false,lastPaintAt=performance.now(),idleRefreshes=0;
     const metrics=()=>({painted,sent,superseded,idleRefreshes,bitmapMs:sent?Number((conversionMs/sent).toFixed(2)):0});
-    const write = image => {
+    const write = (image,paintId=painted) => {
       if (child.stdin.destroyed||image.isEmpty()) return;
-      const started=performance.now();let bitmap;
+      trace(21,sent+1,paintId);const started=performance.now();let bitmap;
       try { bitmap=bitmapForOutput(image,width,height,nativeImage); }
       catch(error){this.status[channel.id]={status:'error',error:error.message};return;}
-      conversionMs+=performance.now()-started;
+      conversionMs+=performance.now()-started;trace(22,sent+1,paintId);
       if(bitmap.length!==width*height*4){this.status[channel.id]={status:'error',error:'Renderer frame dimensions mismatch'};return;}
       if(this.status[channel.id]?.error==='Renderer frame dimensions mismatch')delete this.status[channel.id].error;
-      sent++;blocked=!child.stdin.write(bitmap);
+      sent++;trace(23,sent,paintId,child.stdin.writableLength);const sequence=sent;blocked=this.trace.active&&channel.id===1?!child.stdin.write(bitmap,()=>trace(25,sequence,paintId)):!child.stdin.write(bitmap);trace(24,sent,paintId,blocked?1:0,child.stdin.writableLength);
     };
-    child.stdin.on('drain', () => { blocked = false; if (pending) { const image = pending; pending = undefined; write(image); } });
+    child.stdin.on('drain', () => { trace(26,sent);blocked = false; if (pending) { const image = pending; pending = undefined; write(image,pendingPaint); } });
     child.stdin.on('error', error => { this.status[channel.id] = { status: 'error', error: error.message }; });
     child.stdout.on('data', chunk => {
       outputText += chunk;
@@ -131,10 +138,10 @@ class Hardware {
     });
     window.webContents.setFrameRate(fps);
     window.webContents.on('paint', (_event, _dirty, image) => {
-      painted++;lastPaintAt=performance.now();
+      painted++;trace(20,painted);lastPaintAt=performance.now();
       // Keep only the newest image while the pipe is busy. Avoid converting frames
       // that would be replaced before they could reach the device.
-      if(blocked){if(pending)superseded++;pending=image;}else write(image);
+      if(blocked){if(pending)superseded++;pending=image;pendingPaint=painted;}else write(image,painted);
     });
     // A transparent, unchanged GFX scene otherwise stops painting entirely.
     // Refresh at most twice a second during idle; SDI keeps its hardware clock.

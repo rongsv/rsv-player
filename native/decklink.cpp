@@ -2,6 +2,7 @@
 // A separate process isolates hardware scheduling from the controller/renderer.
 #include "DeckLinkAPI.h"
 #include "graphics-queue.hpp"
+#include "frame-trace.hpp"
 #include <atomic>
 #include <algorithm>
 #include <chrono>
@@ -98,6 +99,8 @@ class Engine final : public IDeckLinkVideoOutputCallback {
   BMDTimeValue audioSequence=0;
   std::atomic<uint64_t> audioFrames{0};
 public:
+  FrameTrace trace;
+  uint64_t ingressSequence(){return received+1;}
   int width=0,height=0;
   HRESULT QueryInterface(REFIID iid,LPVOID* value) override {
     if(!value)return E_INVALIDARG;
@@ -112,10 +115,12 @@ public:
   HRESULT ScheduledFrameCompleted(IDeckLinkVideoFrame* frame,BMDOutputFrameCompletionResult result) override {
     static std::once_flag qosFlag;
     std::call_once(qosFlag,[](){pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);});
+    trace.record(101);
     void* bytes=nullptr;
     if(frame->GetBytes(&bytes)!=S_OK)return E_FAIL;
     std::lock_guard<std::mutex> lock(mutex);
     if(!running)return S_OK;
+    const auto done=filledVersion.find(frame);trace.record(102,done==filledVersion.end()?0:done->second,result,completed+1,graphics.depth());
     completed++;if(result==bmdOutputFrameDisplayedLate)late++;if(result==bmdOutputFrameDropped)dropped++;
     if(bufferGraphics)graphics.select(latest,frameVersion,clockNs());else frameVersion=received;
     // Refill a pooled frame only when a newer picture exists: a static cue repeats
@@ -125,7 +130,9 @@ public:
       std::memcpy(bytes,latest.data(),latest.size());filledVersion[frame]=frameVersion;
     }
     if(displayedVersion==frameVersion)repeated++;else displayedVersion=frameVersion;
+    trace.record(103,frameVersion,sequence,graphics.depth(),received);
     HRESULT hr=output->ScheduleVideoFrame(frame,sequence++*duration,duration,scale);
+    trace.record(104,frameVersion,sequence-1,hr==S_OK?0:1);
     if(hr!=S_OK){running=false;std::cout<<"{\"status\":\"error\",\"error\":\"Frame scheduling failed\"}"<<std::endl;}
     return hr;
   }
@@ -182,7 +189,7 @@ public:
     }
     audioEnabled=withAudio&&output->EnableAudioOutput(bmdAudioSampleRate48kHz,bmdAudioSampleType16bitInteger,2,bmdAudioOutputStreamTimestamped)==S_OK;
     running=true;check(output->StartScheduledPlayback(0,scale,1.0),"Scheduled playback failed");
-    std::cout<<"{\"status\":\"running\",\"width\":"<<width<<",\"height\":"<<height<<",\"externalKeying\":"<<(keyFill?"true":"false")<<"}"<<std::endl;
+    std::cout<<"{\"status\":\"running\",\"width\":"<<width<<",\"height\":"<<height<<",\"traceProtocol\":1,\"externalKeying\":"<<(keyFill?"true":"false")<<"}"<<std::endl;
   }
   bool isRunning(){return running;}
   void finishInput(){running=false;}
@@ -193,6 +200,7 @@ public:
     uint32_t written=0;if(output->ScheduleAudioSamples(bytes,count,audioSequence,48000,&written)==S_OK){audioSequence+=written;audioFrames+=written;}
   }
   void receive(std::vector<uint8_t>& frame) {
+    trace.record(108,received+1);
     if(straight){
       // vImage keeps this off the scalar path: ~8x faster than the per-pixel divide.
       vImage_Buffer buffer{frame.data(),(vImagePixelCount)height,(vImagePixelCount)width,(size_t)width*4};
@@ -207,6 +215,7 @@ public:
       std::memcpy(prepared.data(),converted,prepared.size());
       std::lock_guard<std::mutex> lock(mutex);latest.swap(prepared);received++;
     }else{std::lock_guard<std::mutex> lock(mutex);++received;if(bufferGraphics)graphics.enqueue(frame,received,clockNs());else latest.swap(frame);}
+    trace.record(109,received);
     logMetrics();
   }
   void stop() {
@@ -240,6 +249,20 @@ int main(int argc,char** argv) {
     bool paceGraphics=true;for(int i=7;i<argc;i++)if(std::string(argv[i])=="--graphics-latest")paceGraphics=false;
     auto engine=new Engine();
     try{engine->start(device,mode,argc<5||std::string(argv[4])!="premultiplied",argc<6||std::string(argv[5])!="fill-only",argc>6&&std::string(argv[6])=="--audio",paceGraphics);}catch(...){device->Release();engine->stop();engine->Release();throw;}device->Release();
+    std::string traceRoot;for(int i=7;i<argc;i++){const std::string arg=argv[i];if(arg.rfind("--trace-dir=",0)==0)traceRoot=arg.substr(12);}
+    std::atomic<bool> controlDone{false};std::thread controlThread;
+    if(!traceRoot.empty()&&fcntl(4,F_GETFD)!=-1)controlThread=std::thread([&](){
+      std::string line;char ch;
+      while(!controlDone){pollfd pfd{4,POLLIN,0};if(poll(&pfd,1,100)<=0)continue;if(pfd.revents&(POLLERR|POLLHUP|POLLNVAL))break;if(read(4,&ch,1)!=1)break;if(ch!='\n'){if(line.size()<256)line+=ch;continue;}
+        const auto split=line.find(' ');const auto action=line.substr(0,split),id=split==std::string::npos?"":line.substr(split+1);
+        const bool safe=!id.empty()&&id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")==std::string::npos;
+        if(action=="sync")dprintf(4,"sync %s %llu\n",id.c_str(),(unsigned long long)FrameTrace::now());
+        else if(action=="start"&&safe){engine->trace.start();dprintf(4,"started %s\n",id.c_str());}
+        else if(action=="stop"&&safe){const auto lost=engine->trace.save(traceRoot+"/"+id+"/native.bin");dprintf(4,"saved %s %llu\n",id.c_str(),(unsigned long long)lost);}
+        line.clear();
+      }
+      engine->trace.disable();
+    });
     std::thread audioThread;
     if(argc>6&&std::string(argv[6])=="--audio"&&fcntl(3,F_GETFD)!=-1)audioThread=std::thread([engine](){
       pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
@@ -250,9 +273,10 @@ int main(int argc,char** argv) {
     });
     std::vector<uint8_t> frame(size_t(engine->width)*engine->height*4);
     while(true) {
-      size_t received=0;while(received<frame.size()){auto n=read(STDIN_FILENO,frame.data()+received,frame.size()-received);if(n<=0)break;received+=n;}
-      if(received!=frame.size())break;engine->receive(frame);
+      const auto frameId=engine->ingressSequence();engine->trace.record(105,frameId);
+      size_t received=0;while(received<frame.size()){auto n=read(STDIN_FILENO,frame.data()+received,frame.size()-received);if(n<=0)break;if(received==0)engine->trace.record(106,frameId);received+=n;}
+      if(received!=frame.size())break;engine->trace.record(107,frameId);engine->receive(frame);
     }
-    engine->finishInput();if(audioThread.joinable())audioThread.join();engine->stop();engine->Release();return 0;
+    engine->finishInput();controlDone=true;if(controlThread.joinable())controlThread.join();if(audioThread.joinable())audioThread.join();engine->stop();engine->Release();return 0;
   }catch(const std::exception& e){std::cout<<"{\"status\":\"error\",\"error\":"<<quote(e.what())<<"}"<<std::endl;return 1;}
 }

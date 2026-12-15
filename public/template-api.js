@@ -1,11 +1,15 @@
 // Familiar HTML template lifecycle. This adapter passes JSON text to update().
-let playoutKeyboard=false,playGeneration=0;
+let playoutKeyboard=false,playGeneration=0,templateTrace=false;
+function traceTemplate(stage,value=0){if(templateTrace)parent.postMessage({type:'html-player-template-trace',stage,value,us:performance.now()*1000,origin:performance.timeOrigin},'*');}
 // Custom timeline engines can call this at their hold point.
-window.htmlPlayerReady=()=>parent.postMessage({type:'html-player-template-ready'},'*');
+window.htmlPlayerReady=()=>{traceTemplate(208);parent.postMessage({type:'html-player-template-ready'},'*');};
+let traceTemplateRaf,traceRafCount=0;const traceRafTimes=new Float64Array(10);
+function flushTemplateRaf(){if(!traceRafCount)return;parent.postMessage({type:'html-player-template-raf',origin:performance.timeOrigin,times:traceRafTimes.slice(0,traceRafCount)},'*');traceRafCount=0;}
+function setTemplateTrace(enabled){if(enabled===templateTrace)return;templateTrace=enabled;cancelAnimationFrame(traceTemplateRaf);if(enabled){const pulse=()=>{traceRafTimes[traceRafCount++]=performance.now()*1000;if(traceRafCount===10)flushTemplateRaf();traceTemplateRaf=requestAnimationFrame(pulse);};traceTemplateRaf=requestAnimationFrame(pulse);}else flushTemplateRaf();}
 async function playToHold(){
  const token=++playGeneration;
  try{
-  await window.play?.();
+  traceTemplate(205);const result=window.play?.();traceTemplate(206);await result;traceTemplate(207);
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   const finite=document.getAnimations().filter(animation=>Number.isFinite(animation.effect?.getComputedTiming().endTime));
   await Promise.all(finite.map(animation=>animation.finished));
@@ -48,10 +52,10 @@ function applySuperSizing(data){
 }
 addEventListener('message',event=>{
  if(event.source!==parent||event.data?.type!=='html-player')return;
- const {method,data,requestId}=event.data;
+ const {method,data,requestId}=event.data;if(event.data.trace!==undefined)setTemplateTrace(Boolean(event.data.trace));
  if(method==='prepare'){
   (async()=>{
-   applySuperSizing(data);window.update?.(JSON.stringify(data));
+   traceTemplate(214);applySuperSizing(data);window.update?.(JSON.stringify(data));traceTemplate(215);
    await document.fonts.ready;
    await Promise.all([...document.images].map(image=>image.decode?.().catch(()=>{})));
    // Operator previews must not wait on animation frames in hidden iframes.
@@ -60,6 +64,7 @@ addEventListener('message',event=>{
   })().catch(error=>console.warn('Template preparation failed',error));
   return;
  }
+ if(method==='update')traceTemplate(214);
  if(method==='update'||method==='preview')applySuperSizing(data);
  if(method==='preview'){
   playoutKeyboard=false;
@@ -81,6 +86,7 @@ addEventListener('message',event=>{
  if(!['play','stop','update','next'].includes(method))return;
  if(method==='play'){playoutKeyboard=true;playToHold();return;}
  if(method==='stop')++playGeneration;
+ if(method==='stop')traceTemplate(209,window.htmlPlayerStopDuration||600);
  if(method==='stop')parent.postMessage({type:'html-player-template-stopping',durationMs:window.htmlPlayerStopDuration||600},'*');
- if(typeof window[method]==='function')window[method](method==='update'?JSON.stringify(data):undefined);
+ if(typeof window[method]==='function')window[method](method==='update'?JSON.stringify(data):undefined);if(method==='stop')traceTemplate(210);if(method==='update')traceTemplate(215);
 });

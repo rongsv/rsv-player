@@ -387,6 +387,18 @@ function createServer({ storage, hardware, mediaRoot, actions, settingsFile,publ
       if(hardware){result.hardware=hardware.status;result.meter=hardware.lastMeter||null;}
       return json(200,result);
     }
+    if(url.pathname==='/api/diagnostics/sdi-trace'){
+      if(!hardware?.trace)return json(400,{error:'Start the native app for SDI tracing'});
+      if(req.method==='GET')return json(200,hardware.trace.status());
+      if(req.method==='POST'){
+        if(req.headers.origin&&req.headers.origin!==`http://${req.headers.host}`)return json(403,{error:'Origin rejected'});
+        try{let body='';for await(const b of req){body+=b;if(body.length>2048)throw Error('Request too large');}const input=JSON.parse(body||'{}');
+          if(input.action==='show-controller'){actions?.showController?.();return json(200,{shown:true});}
+          if(input.action==='start'){if(hardware.status[1]?.traceProtocol!==1)throw Error('GFX native output with trace support is required');return json(200,await hardware.trace.start(hardware.outputs.get(1),{version:currentVersion(),channels:state.channels,countersBefore:structuredClone(hardware.status),hostPid:process.pid}));}
+          if(input.action==='stop'){if(hardware.trace.session)hardware.trace.session.metadata.countersAfter=structuredClone(hardware.status);return json(200,await hardware.trace.stop());}throw Error('Unknown trace action');
+        }catch(error){return json(400,{error:error.message});}
+      }
+    }
     if(url.pathname==='/api/project-sync/progress'&&req.method==='GET')return json(200,{busy:projectSync.busy,progress:projectSync.progress});
     if(url.pathname==='/api/project-sync'&&req.method==='POST'){
       let ownsSync=false;
@@ -499,7 +511,7 @@ function createServer({ storage, hardware, mediaRoot, actions, settingsFile,publ
           if (input.channels.some(c => c.driver === 'blackmagic') && !hardware) throw new Error('Start the native desktop host to use Desktop Video output');
           if (hardware) await hardware.configure(trial.channels, `http://127.0.0.1:${server.address().port}`);
         }
-        const next=structuredClone(state);command(next,input);prepareMedia(next);state=next;
+        const next=structuredClone(state);command(next,input);prepareMedia(next);hardware?.trace?.command(state,next,input);state=next;
         if(input.action==='monitor-volume')hardware?.setMonitorVolume(input.volume);
         reconcileTimers();
         schedulePersist();
